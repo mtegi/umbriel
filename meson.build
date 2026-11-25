@@ -123,6 +123,7 @@ tomlplusplus_dep = dependency('tomlplusplus')
 nlohmann_json_dep = dependency('nlohmann_json')
 cairo_dep = dependency('cairo')
 pangocairo_dep = dependency('pangocairo')
+cursor_librsvg_dep = dependency('librsvg-2.0', version: '>=2.52', required: get_option('cursor_librsvg'))
 libdrm_dep = dependency('libdrm', version: '>=2.4.129')
 libdisplay_info_dep = dependency('libdisplay-info', version: '>=0.3.0')
 libudev_dep = dependency('libudev', required: false)
@@ -939,6 +940,10 @@ umbriel_core_deps = [
 if lcms2_dep.found()
   umbriel_core_deps += lcms2_dep
 endif
+umbriel_core_deps += declare_dependency(
+  compile_args: '-DUMBRIEL_HAS_CURSOR_LIBRSVG=' + cursor_librsvg_dep.found().to_int().to_string(),
+  dependencies: cursor_librsvg_dep.found() ? [cursor_librsvg_dep] : [],
+)
 
 umbriel_core = static_library(
   'umbriel-core',

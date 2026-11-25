@@ -4,13 +4,16 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <toml++/toml.hpp>
 #include <unordered_map>
 #include <vector>
 
 struct wlr_buffer;
+struct _RsvgHandle;
 
 namespace umbriel {
 
@@ -59,10 +62,23 @@ namespace umbriel {
     std::optional<Image> xwaylandImage(std::string_view name, int size);
 
   private:
+    struct Frame {
+      double width = 0;
+      double height = 0;
+#if UMBRIEL_HAS_CURSOR_LIBRSVG
+      std::shared_ptr<_RsvgHandle> document;
+#else
+      cursor_svg::SvgCursorImage document;
+#endif
+
+      static std::optional<Frame> parse(std::string_view xml);
+      wlr_buffer* render(int pixelWidth, int pixelHeight) const;
+    };
+
     struct Definition {
-      cursor_svg::SvgCursorImage svg;
+      Frame svg;
       // Empty for static cursors; otherwise one parsed SVG per frame.
-      std::vector<cursor_svg::SvgCursorImage> frames;
+      std::vector<Frame> frames;
       // Per-frame delay in milliseconds; empty means the default.
       std::vector<int> frameDelaysMs;
       double hotspotX = 0;
@@ -85,13 +101,15 @@ namespace umbriel {
       }
     };
 
-    static const cursor_svg::SvgCursorImage* frameSvg(const Definition& definition, int frame);
+    static bool loadFrames(
+        const toml::table& entry, const std::filesystem::path& themeDir, std::vector<Frame>& frames,
+        std::vector<int>& delays
+    );
+    static const Frame* frameSvg(const Definition& definition, int frame);
     void loadThemeToml(const std::filesystem::path& path);
     void loadScalableTheme(const std::filesystem::path& dir);
     const Definition* definitionFor(std::string_view name, double& hotspotX, double& hotspotY) const;
-    Image* cachedRender(
-        const cursor_svg::SvgCursorImage& svg, const std::string& name, int frame, int pixelWidth, int pixelHeight
-    );
+    Image* cachedRender(const Frame& svg, const std::string& name, int frame, int pixelWidth, int pixelHeight);
 
     bool m_loaded = false;
     std::unordered_map<std::string, Definition> m_definitions;

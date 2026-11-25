@@ -5,6 +5,10 @@
 #include <fstream>
 #include <string>
 
+extern "C" {
+#include <wlr/types/wlr_buffer.h>
+}
+
 namespace {
 
   void writeFile(const std::filesystem::path& path, std::string_view contents) {
@@ -38,6 +42,45 @@ UMBRIEL_TEST(cursorSvgThemeStaticCursor) {
   CHECK_EQ(image->frameDelayMs, 0);
   CHECK_EQ(image->pixelHeight, 96); // 24 logical * 4x supersample
   CHECK(theme.image("missing", 24) == nullptr);
+
+  std::filesystem::remove_all(dir);
+}
+
+UMBRIEL_TEST(cursorSvgThemeGaussianBlur) {
+  const auto dir = makeThemeDir("blur");
+  writeFile(dir / "left_ptr.svg", R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+      <defs>
+        <filter id="blur" x="-100%" y="-100%" width="300%" height="300%">
+          <feGaussianBlur stdDeviation="1"/>
+        </filter>
+      </defs>
+      <rect x="8" y="8" width="8" height="8" fill="#000" filter="url(#blur)"/>
+    </svg>
+  )svg");
+  writeFile(dir / "theme.toml", "[theme]\nhotspot_x = 0.25\nhotspot_y = 0.5\n");
+
+  umbriel::SvgCursorTheme theme(dir.string());
+  const auto* image = theme.image("default", 24);
+  CHECK(image != nullptr);
+  CHECK_EQ(image->hotspotX, 6);
+  CHECK_EQ(image->hotspotY, 12);
+
+  void* data = nullptr;
+  uint32_t format = 0;
+  size_t stride = 0;
+  CHECK(wlr_buffer_begin_data_ptr_access(image->buffer, WLR_BUFFER_DATA_PTR_ACCESS_READ, &data, &format, &stride));
+  const auto* row = reinterpret_cast<const uint32_t*>(static_cast<const unsigned char*>(data) + 48 * stride);
+  const uint32_t insideAlpha = row[48] >> 24;
+  const uint32_t outsideAlpha = row[30] >> 24;
+  wlr_buffer_end_data_ptr_access(image->buffer);
+
+  CHECK(insideAlpha > 200);
+#if UMBRIEL_HAS_CURSOR_LIBRSVG
+  CHECK(outsideAlpha > 0 && outsideAlpha < insideAlpha);
+#else
+  CHECK_EQ(outsideAlpha, 0u);
+#endif
 
   std::filesystem::remove_all(dir);
 }

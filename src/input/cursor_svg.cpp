@@ -2,6 +2,9 @@
 
 // clang-format off
 #include <cairo.h>
+#if UMBRIEL_HAS_CURSOR_LIBRSVG
+#include <librsvg/rsvg.h>
+#endif
 // clang-format on
 
 #include "core/log.h"
@@ -45,60 +48,7 @@ namespace umbriel {
       return true;
     }
 
-    // Loads the `frames`/`delays` arrays of a [cursor.<name>] table. Frame
-    // paths are relative to the theme directory and must stay inside it.
-    bool loadFrames(
-        const toml::table& entry, const std::filesystem::path& themeDir,
-        std::vector<cursor_svg::SvgCursorImage>& frames, std::vector<int>& delays
-    ) {
-      const toml::node* framesNode = entry.get("frames");
-      const auto* framesArray = framesNode != nullptr ? framesNode->as_array() : nullptr;
-      if (framesArray == nullptr || framesArray->size() < 2) {
-        return false;
-      }
-      frames.clear();
-      delays.clear();
-      frames.reserve(framesArray->size());
-      for (const toml::node& node : *framesArray) {
-        const auto framePath = node.value<std::string>();
-        if (!framePath
-            || framePath->empty()
-            || framePath->front() == '/'
-            || framePath->find("..") != std::string::npos) {
-          kLog.warn("ignoring unsafe cursor frame path '{}'", framePath ? *framePath : std::string());
-          return false;
-        }
-        const std::filesystem::path file = themeDir / *framePath;
-        std::error_code ec;
-        if (!std::filesystem::is_regular_file(file, ec)) {
-          kLog.warn("ignoring missing cursor frame '{}'", file.string());
-          return false;
-        }
-        std::ifstream in(file, std::ios::binary);
-        if (!in) {
-          return false;
-        }
-        std::ostringstream contents;
-        contents << in.rdbuf();
-        auto parsed = cursor_svg::parseSvgCursor(contents.str());
-        if (!parsed) {
-          kLog.warn("ignoring unparseable cursor frame '{}'", file.string());
-          return false;
-        }
-        frames.push_back(std::move(*parsed));
-      }
-      if (const toml::node* delaysNode = entry.get("delays"); delaysNode != nullptr) {
-        if (const auto* delaysArray = delaysNode->as_array()) {
-          for (const toml::node& node : *delaysArray) {
-            if (const auto delay = node.value<int>()) {
-              delays.push_back(std::max(0, *delay));
-            }
-          }
-        }
-      }
-      return true;
-    }
-
+#if !UMBRIEL_HAS_CURSOR_LIBRSVG
     wlr_buffer* renderSvg(const cursor_svg::SvgCursorImage& svg, int pixelWidth, int pixelHeight) {
       cairo_surface_t* surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, pixelWidth, pixelHeight);
       if (cairo_surface_status(surface) != CAIRO_STATUS_SUCCESS) {
@@ -217,7 +167,106 @@ namespace umbriel {
       return createCairoBuffer(surface);
     }
 
+#endif
   } // namespace
+
+  std::optional<SvgCursorTheme::Frame> SvgCursorTheme::Frame::parse(std::string_view xml) {
+#if UMBRIEL_HAS_CURSOR_LIBRSVG
+    // Loading from bytes without a base URI prevents file and network references.
+    RsvgHandle* handle = rsvg_handle_new_from_data(reinterpret_cast<const guint8*>(xml.data()), xml.size(), nullptr);
+    if (handle == nullptr) {
+      return std::nullopt;
+    }
+    Frame frame{.document = std::shared_ptr<RsvgHandle>(handle, g_object_unref)};
+    gboolean hasViewBox = false;
+    RsvgRectangle viewBox{};
+    rsvg_handle_get_intrinsic_dimensions(handle, nullptr, nullptr, nullptr, nullptr, &hasViewBox, &viewBox);
+    if (hasViewBox) {
+      frame.width = viewBox.width;
+      frame.height = viewBox.height;
+    } else if (!rsvg_handle_get_intrinsic_size_in_pixels(handle, &frame.width, &frame.height)) {
+      return std::nullopt;
+    }
+    if (!std::isfinite(frame.width) || !std::isfinite(frame.height) || frame.width <= 0 || frame.height <= 0) {
+      return std::nullopt;
+    }
+    return frame;
+#else
+    auto image = cursor_svg::parseSvgCursor(xml);
+    if (!image) {
+      return std::nullopt;
+    }
+    return Frame{.width = image->width, .height = image->height, .document = std::move(*image)};
+#endif
+  }
+
+  wlr_buffer* SvgCursorTheme::Frame::render(int pixelWidth, int pixelHeight) const {
+#if UMBRIEL_HAS_CURSOR_LIBRSVG
+    cairo_surface_t* surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, pixelWidth, pixelHeight);
+    cairo_t* cr = cairo_create(surface);
+    const RsvgRectangle viewport{0, 0, static_cast<double>(pixelWidth), static_cast<double>(pixelHeight)};
+    const bool rendered = rsvg_handle_render_document(document.get(), cr, &viewport, nullptr);
+    cairo_destroy(cr);
+    if (!rendered) {
+      cairo_surface_destroy(surface);
+      return nullptr;
+    }
+    return createCairoBuffer(surface);
+#else
+    return renderSvg(document, pixelWidth, pixelHeight);
+#endif
+  }
+
+  // Loads the `frames`/`delays` arrays of a [cursor.<name>] table. Frame
+  // paths are relative to the theme directory and must stay inside it.
+  bool SvgCursorTheme::loadFrames(
+      const toml::table& entry, const std::filesystem::path& themeDir, std::vector<Frame>& frames,
+      std::vector<int>& delays
+  ) {
+    const toml::node* framesNode = entry.get("frames");
+    const auto* framesArray = framesNode != nullptr ? framesNode->as_array() : nullptr;
+    if (framesArray == nullptr || framesArray->size() < 2) {
+      return false;
+    }
+    frames.clear();
+    delays.clear();
+    frames.reserve(framesArray->size());
+    for (const toml::node& node : *framesArray) {
+      const auto framePath = node.value<std::string>();
+      if (!framePath || framePath->empty() || framePath->front() == '/' || framePath->find("..") != std::string::npos) {
+        kLog.warn("ignoring unsafe cursor frame path '{}'", framePath ? *framePath : std::string());
+        return false;
+      }
+      const std::filesystem::path file = themeDir / *framePath;
+      std::error_code ec;
+      if (!std::filesystem::is_regular_file(file, ec)) {
+        kLog.warn("ignoring missing cursor frame '{}'", file.string());
+        return false;
+      }
+      std::ifstream in(file, std::ios::binary);
+      if (!in) {
+        return false;
+      }
+      std::ostringstream contents;
+      contents << in.rdbuf();
+      auto parsed = Frame::parse(contents.str());
+      if (!parsed) {
+        kLog.warn("ignoring unparseable cursor frame '{}'", file.string());
+        return false;
+      }
+      frames.push_back(std::move(*parsed));
+    }
+    if (const toml::node* delaysNode = entry.get("delays"); delaysNode != nullptr) {
+      if (const auto* delaysArray = delaysNode->as_array()) {
+        for (const toml::node& node : *delaysArray) {
+          if (const auto delay = node.value<int>()) {
+            delays.push_back(std::max(0, *delay));
+          }
+        }
+      }
+    }
+    return true;
+  }
 
   SvgCursorTheme::SvgCursorTheme(std::string_view directory) {
     const std::filesystem::path dir{directory};
@@ -250,7 +299,7 @@ namespace umbriel {
         }
         std::ostringstream contents;
         contents << in.rdbuf();
-        auto parsed = cursor_svg::parseSvgCursor(contents.str());
+        auto parsed = Frame::parse(contents.str());
         if (!parsed) {
           kLog.warn("ignoring unparseable cursor SVG '{}'", entry.path().string());
           continue;
@@ -309,7 +358,7 @@ namespace umbriel {
 
       // Each array element is one animation frame; the first element's
       // hotspot applies to the whole cursor.
-      std::vector<cursor_svg::SvgCursorImage> frames;
+      std::vector<Frame> frames;
       std::vector<int> delays;
       bool allDelays = true;
       double hotspotX = 0, hotspotY = 0;
@@ -332,7 +381,7 @@ namespace umbriel {
         }
         std::ostringstream contents;
         contents << in.rdbuf();
-        auto parsed = cursor_svg::parseSvgCursor(contents.str());
+        auto parsed = Frame::parse(contents.str());
         if (!parsed) {
           kLog.warn("ignoring unparseable scalable cursor frame '{}'", file.string());
           ok = false;
@@ -420,7 +469,7 @@ namespace umbriel {
 
       if (entry->get("frames") != nullptr) {
         // Animated cursors may exist only in theme.toml (no <name>.svg).
-        std::vector<cursor_svg::SvgCursorImage> frames;
+        std::vector<Frame> frames;
         std::vector<int> delays;
         if (!loadFrames(*entry, themeDir, frames, delays)) {
           kLog.warn("ignoring invalid frames for cursor '{}' in {}", name, path.string());
@@ -471,14 +520,13 @@ namespace umbriel {
     return &definition;
   }
 
-  SvgCursorTheme::Image* SvgCursorTheme::cachedRender(
-      const cursor_svg::SvgCursorImage& svg, const std::string& name, int frame, int pixelWidth, int pixelHeight
-  ) {
+  SvgCursorTheme::Image*
+  SvgCursorTheme::cachedRender(const Frame& svg, const std::string& name, int frame, int pixelWidth, int pixelHeight) {
     auto& sizes = m_cache[name];
     const RenderKey key{frame, pixelWidth, pixelHeight};
     auto it = sizes.find(key);
     if (it == sizes.end()) {
-      wlr_buffer* buffer = renderSvg(svg, pixelWidth, pixelHeight);
+      wlr_buffer* buffer = svg.render(pixelWidth, pixelHeight);
       if (buffer == nullptr) {
         return nullptr;
       }
@@ -491,7 +539,7 @@ namespace umbriel {
     return &it->second;
   }
 
-  const cursor_svg::SvgCursorImage* SvgCursorTheme::frameSvg(const Definition& definition, int frame) {
+  const SvgCursorTheme::Frame* SvgCursorTheme::frameSvg(const Definition& definition, int frame) {
     if (definition.frames.empty()) {
       return &definition.svg;
     }
@@ -512,25 +560,15 @@ namespace umbriel {
     if (definition == nullptr) {
       return nullptr;
     }
-    const cursor_svg::SvgCursorImage* svg = frameSvg(*definition, frame);
+    const Frame* svg = frameSvg(*definition, frame);
     if (svg == nullptr) {
       return nullptr;
     }
 
     // Buffer pixels: supersampled, capped, aspect-preserving.
-    double scale = kSupersample;
-    auto dims = [&]() {
-      return std::pair{
-          std::max(1, static_cast<int>(std::lround(svg->width * scale))),
-          std::max(1, static_cast<int>(std::lround(svg->height * scale)))
-      };
-    };
-    auto [pixelWidth, pixelHeight] = dims();
-    const int largest = std::max(pixelWidth, pixelHeight);
-    if (largest > kMaxPixels) {
-      scale *= static_cast<double>(kMaxPixels) / largest;
-      std::tie(pixelWidth, pixelHeight) = dims();
-    }
+    const double scale = std::min(kSupersample, kMaxPixels / std::max(svg->width, svg->height));
+    const int pixelWidth = std::max(1, static_cast<int>(std::lround(svg->width * scale)));
+    const int pixelHeight = std::max(1, static_cast<int>(std::lround(svg->height * scale)));
     Image* image = cachedRender(*svg, std::string(name), frame, pixelWidth, pixelHeight);
     if (image == nullptr) {
       return nullptr;
@@ -564,14 +602,18 @@ namespace umbriel {
     }
     double hotspotX = 0, hotspotY = 0;
     const Definition* definition = definitionFor(name, hotspotX, hotspotY);
-    const cursor_svg::SvgCursorImage* svg = definition != nullptr ? frameSvg(*definition, 0) : nullptr;
+    const Frame* svg = definition != nullptr ? frameSvg(*definition, 0) : nullptr;
     if (svg == nullptr) {
       return std::nullopt;
     }
     // One buffer pixel per logical pixel: Xwayland applies no scale of its own.
-    const double unitScale = static_cast<double>(size) / svg->height;
-    const int pixelHeight = std::max(1, static_cast<int>(std::lround(svg->height * unitScale)));
-    const int pixelWidth = std::max(1, static_cast<int>(std::lround(svg->width * unitScale)));
+    const double width = size * (svg->width / svg->height);
+    constexpr int kMaxXwaylandWidth = 4096;
+    if (!std::isfinite(width) || width > kMaxXwaylandWidth) {
+      return std::nullopt;
+    }
+    const int pixelHeight = size;
+    const int pixelWidth = std::max(1, static_cast<int>(std::lround(width)));
     const Image* cached = cachedRender(*svg, std::string(name), 0, pixelWidth, pixelHeight);
     if (cached == nullptr) {
       return std::nullopt;

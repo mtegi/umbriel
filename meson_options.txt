@@ -30,3 +30,9 @@ option(
   value: 'auto',
   description: 'ICC profile support: output characterization for SDR gamut mapping and client ICC image descriptions (auto: build the ICC path when lcms2 is present, else the inert fallback)',
 )
+option(
+  'cursor_librsvg',
+  type: 'feature',
+  value: 'disabled',
+  description: 'Render cursor SVGs with librsvg for SVG filters and gradients',
+)
