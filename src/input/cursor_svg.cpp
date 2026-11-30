@@ -16,6 +16,7 @@
 #include <fstream>
 #include <nlohmann/json.hpp>
 #include <optional>
+#include <span>
 #include <sstream>
 #include <string>
 #include <toml++/toml.hpp>
@@ -208,6 +209,16 @@ namespace umbriel {
     const bool rendered = rsvg_handle_render_document(document.get(), cr, &viewport, nullptr);
     cairo_destroy(cr);
     if (!rendered) {
+      cairo_surface_destroy(surface);
+      return nullptr;
+    }
+    // librsvg can succeed with no in-bounds pixels, for example when the
+    // document refers to a missing symbol. Use the cursor fallback in that case.
+    cairo_surface_flush(surface);
+    const auto* pixels = reinterpret_cast<const uint32_t*>(cairo_image_surface_get_data(surface));
+    const size_t stride = static_cast<size_t>(cairo_image_surface_get_stride(surface)) / sizeof(uint32_t);
+    const std::span imagePixels(pixels, stride * static_cast<size_t>(pixelHeight));
+    if (std::ranges::none_of(imagePixels, [](uint32_t pixel) { return (pixel >> 24) != 0; })) {
       cairo_surface_destroy(surface);
       return nullptr;
     }
@@ -528,7 +539,7 @@ namespace umbriel {
     if (it == sizes.end()) {
       wlr_buffer* buffer = svg.render(pixelWidth, pixelHeight);
       if (buffer == nullptr) {
-        return nullptr;
+        kLog.warn("could not render cursor SVG '{}' at {}x{}", name, pixelWidth, pixelHeight);
       }
       Image rendered;
       rendered.buffer = buffer;
@@ -536,7 +547,7 @@ namespace umbriel {
       rendered.pixelHeight = pixelHeight;
       it = sizes.emplace(key, rendered).first;
     }
-    return &it->second;
+    return it->second.buffer != nullptr ? &it->second : nullptr;
   }
 
   const SvgCursorTheme::Frame* SvgCursorTheme::frameSvg(const Definition& definition, int frame) {

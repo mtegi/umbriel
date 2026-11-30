@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # harness: xcursor-theme=true
-# The SVG cursor backend renders a theme directory of static SVGs through
-# Cairo. The buffer is supersampled and keeps the viewBox aspect ratio, and a
-# name the theme does not provide falls back to the Xcursor manager.
+# The SVG backend supersamples static and animated cursors, keeps the viewBox
+# aspect ratio, and uses Xcursor for missing or unusable artwork.
 set -euo pipefail
 
 THEME=$UMBRIEL_RUNTIME_DIR/svg-cursors
 SCALABLE=$UMBRIEL_RUNTIME_DIR/scalable-cursors
 EMPTY=$UMBRIEL_RUNTIME_DIR/empty-cursors
+BROKEN_ANIMATION=$UMBRIEL_RUNTIME_DIR/broken-animation-cursors
 POINTER=${UMBRIEL_POINTER_CLIENT:-./build-debug/tests/pointer-client}
 mkdir -p "$THEME" "$SCALABLE/cursors_scalable/left_ptr" "$EMPTY"
 
@@ -100,5 +100,16 @@ await_image "xcursor fallback" '.image != null and (.image.texture_width != 192 
 point_theme "$SCALABLE"
 "$POINTER" 1280 720 move 642 360 > /dev/null
 await_image "scalable cursor" '.image.texture_width == 128 and .image.texture_height == 128'
+
+# The built-in parser rejects an empty frame while loading. librsvg can parse
+# it, so the animation must fall back when playback reaches that frame.
+cp -r "$THEME" "$BROKEN_ANIMATION"
+rm "$BROKEN_ANIMATION/default.svg"
+cat > "$BROKEN_ANIMATION/default/f1.svg" <<'EOF'
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 24"/>
+EOF
+point_theme "$BROKEN_ANIMATION"
+"$POINTER" 1280 720 move 643 360 > /dev/null
+await_image "broken animation fallback" '.image != null and .image.texture_width != 128 and .image.texture_width != 192'
 
 echo "svg cursor backend renders aspect-preserved buffers, frame animation, cursors_scalable themes, and falls back to Xcursor"

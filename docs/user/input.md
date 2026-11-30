@@ -358,9 +358,9 @@ Frames share the cursor's hotspot; at least two are required. `theme.toml` also 
 
 ### SVG subset and fallback
 
-Only a subset of SVG is supported: `path`, `rect`, `circle`, `ellipse`, `line`, `polyline`, `polygon`, groups with `transform`, `fill`/`stroke`/opacity paint (attributes or `style`), `clipPath` clipping (`clip-path="url(#…)"`, `userSpaceOnUse` only), and the `M L H V C S Q T A Z` path commands. `filter` references are ignored — the cursor renders without the effect. Masks, gradients, text, `<use>`, SMIL/CSS animation, and external references reject the file. Anything missing, unparseable, or unsupported falls back to the Xcursor theme, then to `default`; failures are logged as `cursor-svg` warnings.
+The built-in SVG renderer supports `path`, `rect`, `circle`, `ellipse`, `line`, `polyline`, `polygon`, groups with `transform`, `fill`/`stroke`/opacity paint (attributes or `style`), `clipPath` clipping (`clip-path="url(#…)"`, `userSpaceOnUse` only), and the `M L H V C S Q T A Z` path commands. `filter` references are ignored — the cursor renders without the effect. Masks, gradients, text, `<use>`, SMIL/CSS animation, and external references reject the file. Anything missing, unparseable, or unsupported falls back to the Xcursor theme, then to `default`; failures are logged as `cursor-svg` warnings.
 
-A source build configured with `-Dcursor_librsvg=enabled` uses librsvg (2.52 or newer) for cursor SVGs. This supports gradients and filters such as `feGaussianBlur`. SVGs are loaded from memory without a base URI, so they cannot load referenced files from disk or the network. Cursor animation still uses theme frame metadata.
+A source build configured with `-Dcursor_librsvg=enabled` uses librsvg (2.52 or newer) for cursor SVGs. This supports gradients and filters such as `feGaussianBlur`. SVGs are loaded from memory without a base URI, so they cannot load referenced files from disk or the network. An SVG frame that renders fully transparent falls back to Xcursor. Cursor animation still uses theme frame metadata.
 
 Xwayland's default cursor is rendered from the SVG theme as well, and X11 client cursors that pixel-match the fallback Xcursor theme are promoted to the SVG versions; other X11 cursors keep their client-rendered images. Animation is compositor-side only — Xwayland shows the first frame.
 

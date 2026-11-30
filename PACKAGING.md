@@ -75,6 +75,7 @@ The archive is linked as a whole so its internal utility symbols survive distrib
 - libdrm 2.4.129 or newer
 - libdisplay-info 0.3 or newer
 - Cairo and PangoCairo
+- librsvg 2.52 or newer, optional (`-Dcursor_librsvg=enabled` renders SVG cursors with gradients and filters)
 - tomlplusplus
 - nlohmann-json
 - xcb, xcb-icccm, xcb-ewmh, and xcb-shape

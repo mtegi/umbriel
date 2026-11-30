@@ -27,6 +27,17 @@ namespace {
   constexpr std::string_view kFrameSvg =
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" fill="#000"/></svg>)svg";
 
+  uint32_t pixelAt(wlr_buffer* buffer, int x, int y) {
+    void* data = nullptr;
+    uint32_t format = 0;
+    size_t stride = 0;
+    CHECK(wlr_buffer_begin_data_ptr_access(buffer, WLR_BUFFER_DATA_PTR_ACCESS_READ, &data, &format, &stride));
+    const auto* row = reinterpret_cast<const uint32_t*>(static_cast<const unsigned char*>(data) + y * stride);
+    const uint32_t pixel = row[x];
+    wlr_buffer_end_data_ptr_access(buffer);
+    return pixel;
+  }
+
 } // namespace
 
 UMBRIEL_TEST(cursorSvgThemeStaticCursor) {
@@ -66,14 +77,8 @@ UMBRIEL_TEST(cursorSvgThemeGaussianBlur) {
   CHECK_EQ(image->hotspotX, 6);
   CHECK_EQ(image->hotspotY, 12);
 
-  void* data = nullptr;
-  uint32_t format = 0;
-  size_t stride = 0;
-  CHECK(wlr_buffer_begin_data_ptr_access(image->buffer, WLR_BUFFER_DATA_PTR_ACCESS_READ, &data, &format, &stride));
-  const auto* row = reinterpret_cast<const uint32_t*>(static_cast<const unsigned char*>(data) + 48 * stride);
-  const uint32_t insideAlpha = row[48] >> 24;
-  const uint32_t outsideAlpha = row[30] >> 24;
-  wlr_buffer_end_data_ptr_access(image->buffer);
+  const uint32_t insideAlpha = pixelAt(image->buffer, 48, 48) >> 24;
+  const uint32_t outsideAlpha = pixelAt(image->buffer, 30, 48) >> 24;
 
   CHECK(insideAlpha > 200);
 #if UMBRIEL_HAS_CURSOR_LIBRSVG
@@ -81,6 +86,72 @@ UMBRIEL_TEST(cursorSvgThemeGaussianBlur) {
 #else
   CHECK_EQ(outsideAlpha, 0u);
 #endif
+
+  std::filesystem::remove_all(dir);
+}
+
+UMBRIEL_TEST(cursorSvgThemeDotEffects) {
+  umbriel::SvgCursorTheme theme("tests/fixtures/cursor-svg-effects");
+  CHECK(theme.valid());
+  const auto* image = theme.image("default", 48);
+#if UMBRIEL_HAS_CURSOR_LIBRSVG
+  CHECK(image != nullptr);
+  CHECK_EQ(image->pixelWidth, 192);
+  CHECK_EQ(image->pixelHeight, 192);
+  CHECK_EQ(image->hotspotX, 17);
+  CHECK_EQ(image->hotspotY, 17);
+  const auto xwayland = theme.xwaylandImage("default", 48);
+  CHECK(xwayland.has_value());
+  CHECK_EQ(xwayland->pixelWidth, 48);
+  CHECK_EQ(xwayland->pixelHeight, 48);
+  CHECK_EQ(xwayland->hotspotX, 17);
+  CHECK_EQ(xwayland->hotspotY, 17);
+
+  for (const auto* render : {image, &*xwayland}) {
+    const int zoom = render->pixelWidth / 48;
+    // The Gaussian halo spreads past the cyan circle's left edge.
+    const uint32_t halo = pixelAt(render->buffer, 4 * zoom, 17 * zoom);
+    CHECK(halo >> 24 > 20 && halo >> 24 < 150);
+    CHECK((halo & 0xffu) > ((halo >> 16) & 0xffu));
+    // The drop shadow is orange at its offset center, away from the opaque dot.
+    const uint32_t shadow = pixelAt(render->buffer, 27 * zoom, 26 * zoom);
+    CHECK(shadow >> 24 > 240);
+    CHECK(((shadow >> 16) & 0xffu) > 240);
+    CHECK(((shadow >> 8) & 0xffu) > 60);
+    CHECK((shadow & 0xffu) < 40);
+    // The yellow side has more green and less blue than the magenta side.
+    const uint32_t left = pixelAt(render->buffer, 13 * zoom, 17 * zoom);
+    const uint32_t right = pixelAt(render->buffer, 21 * zoom, 17 * zoom);
+    CHECK(((left >> 8) & 0xffu) > ((right >> 8) & 0xffu) + 80u);
+    CHECK((left & 0xffu) + 50u < (right & 0xffu));
+    CHECK_EQ(pixelAt(render->buffer, 41 * zoom, 7 * zoom), 0u);
+  }
+#else
+  CHECK(image == nullptr); // The built-in renderer falls back for a gradient.
+#endif
+}
+
+UMBRIEL_TEST(cursorSvgThemeMissingArtworkFallsBack) {
+  const auto dir = makeThemeDir("missing-artwork");
+  writeFile(dir / "theme.toml", "[theme]\nhotspot_x = 0\nhotspot_y = 0\n");
+  writeFile(dir / "visible.svg", kFrameSvg);
+  writeFile(dir / "empty.svg", R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"/>)svg");
+  writeFile(dir / "malformed.svg", R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">)svg");
+  writeFile(dir / "missing-symbol.svg", R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><use href="#missing"/></svg>
+  )svg");
+  writeFile(dir / "external.svg", R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+      <image href="visible.svg" width="24" height="24"/>
+    </svg>
+  )svg");
+
+  umbriel::SvgCursorTheme theme(dir.string());
+  CHECK(theme.image("visible", 24) != nullptr);
+  for (auto name : {"empty", "malformed", "missing-symbol", "external"}) {
+    CHECK(theme.image(name, 24) == nullptr);
+    CHECK(!theme.xwaylandImage(name, 24).has_value());
+  }
 
   std::filesystem::remove_all(dir);
 }

@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <defs>
+    <linearGradient id="dot">
+      <stop offset="0" stop-color="#fff000"/>
+      <stop offset="1" stop-color="#ff0090"/>
+    </linearGradient>
+    <filter id="halo" filterUnits="userSpaceOnUse" x="0" y="0" width="48" height="48">
+      <feGaussianBlur stdDeviation="3"/>
+    </filter>
+    <filter id="shadow" filterUnits="userSpaceOnUse" x="0" y="0" width="48" height="48">
+      <feDropShadow dx="10" dy="9" stdDeviation="1.5" flood-color="#ff6100"/>
+    </filter>
+  </defs>
+  <circle cx="17" cy="17" r="11" fill="#00cfff" filter="url(#halo)"/>
+  <circle cx="17" cy="17" r="7" fill="url(#dot)" filter="url(#shadow)"/>
+</svg>
